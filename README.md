@@ -21,16 +21,18 @@ Resmi değerlendirme betiği (`evaluate.py`) üzerinde elde edilen sonuçlar:
 
 ```text
 flower_project/
+├── app.py                           # Sıfır ek bağımlılıklı modern Web Arayüzü (UI)
+├── arayuz_baslat.bat                # Windows çift tıklama ile arayüz başlatıcı
 ├── inference.py                     # Saf PyTorch (timm bağımsız) tekil görsel tahmin betiği
 ├── evaluate.py                      # TorchScript dışa aktarım ve resmi yarışma puanlama betiği
 ├── train.py                         # Oxford 102 + Kaggle dengeli eğitim ve Model Soup betiği
 ├── download_data.py                 # Oxford 102 (flower_data) veri setini otomatik indirme betiği
 ├── cat_to_name.json                 # Sınıf ID (1-102) -> Çiçek ismi eşleştirme sözlüğü
-├── RAPOR.pdf                        # Detaylı teknik ve performans raporu
+├── requirements.txt                 # Gerekli Python kütüphaneleri listesi
+├── model.pt                         # Teslime hazır optimize TorchScript modeli (22.79 MB)
 └── runs/
     └── effv2b0/
         ├── model_submission.pt      # Teslime hazır optimize TorchScript modeli (22.79 MB)
-        ├── best_weights.pth         # 3'lü Model Soup PyTorch ağırlık dosyası
         └── class_map.json           # Model indekslerini (0-101) sınıf ID'lerine (1-102) bağlayan harita
 ```
 
@@ -48,16 +50,40 @@ python -m venv venv
 Gerekli kütüphaneleri yükleyin:
 
 ```powershell
-pip install torch torchvision timm pillow tqdm
+pip install -r requirements.txt
 ```
 
-> **Not:** `inference.py` betiği TorchScript (`model_submission.pt`) kullandığı için `timm` kütüphanesi kurulu olmayan ortamlarda da yalnızca `torch`, `torchvision` ve `pillow` ile doğrudan çalışır.
+> **Not:** `inference.py` betiği bağımsız TorchScript (`model_submission.pt`) kullandığı için `timm` kütüphanesi kurulu olmayan ortamlarda da yalnızca `torch`, `torchvision` ve `pillow` ile doğrudan çalışır.
 
 ---
 
 ## Kullanım
 
-### 1. Tekil Görsel Tahmini (`inference.py`)
+### 0. Görsel Web Arayüzü (`app.py` / `arayuz_baslat.bat`)
+
+Ek bir paket (`gradio` veya `streamlit` vb.) kurmaya gerek kalmadan, standart kütüphane tabanlı modern web arayüzünü başlatmak için `arayuz_baslat.bat` dosyasına çift tıklayabilir veya terminalden çalıştırabilirsiniz:
+
+```powershell
+python app.py
+```
+
+- **Sürükle-Bırak / Panodan Yapıştırma (`Ctrl + V`) / URL & Dosya Yolu:** Bilgisayarınızdan görsel yükleyebilir, ekran görüntüsünü doğrudan `Ctrl + V` ile yapıştırabilir veya internet URL'si girebilirsiniz.
+- **2 Farklı Çıkarım Modu:** Tek geçişli `<35 ms` yarışma modu veya 18 görünümlü Çoklu Ölçek Buket TTA modu arasında anlık geçiş yapabilirsiniz.
+- **102 Sınıf Kataloğu & Rastgele Test:** Alt paneldeki katalogdan herhangi bir çiçek sınıfına tıklayarak veya **"Rastgele Test Çiçeği Dene"** butonuyla `flower_data/test` üzerindeki gerçek etiket ve model tahminini (`Top-5` olasılık çubukları ve `224×224` odak önizlemesiyle) karşılaştırabilirsiniz.
+
+### 1. Python İçinden Doğrudan Kullanım (Otomatik Değerlendirme / PyTorch)
+
+Model hiçbir ek mimari tanımına veya `timm` paketine ihtiyaç duymadan standart PyTorch ile doğrudan yüklenip çalıştırılabilir:
+
+```python
+from inference import load_model, predict
+
+model, idx_to_class = load_model("runs/effv2b0/model_submission.pt", "runs/effv2b0/class_map.json")
+class_id, confidence = predict("ornek_cicek.jpg", model, idx_to_class)  # Tek geçişli (<35 ms CPU)
+print(f"Sınıf ID: {class_id} | Güven: %{confidence:.2f}")
+```
+
+### 2. Komut Satırından Tekil Görsel Tahmini (`inference.py`)
 
 Herhangi bir çiçek fotoğrafı (dosya yolu, Masaüstü dosya adı veya doğrudan internet URL'si) ile tahmin yapmak için:
 
@@ -65,10 +91,10 @@ Herhangi bir çiçek fotoğrafı (dosya yolu, Masaüstü dosya adı veya doğrud
 python inference.py --image ornek_cicek.jpg
 ```
 
-veya doğrudan:
+Tek geçişli yarışma hızı (`<35 ms`) modunda çalıştırmak için `--fast` bayrağı eklenebilir:
 
 ```powershell
-python inference.py "C:\Users\kullanici\Desktop\gul.jpg"
+python inference.py --image ornek_cicek.jpg --fast
 ```
 
 #### Tahmin Betiğinin Öne Çıkan Özellikleri
@@ -81,7 +107,7 @@ python inference.py "C:\Users\kullanici\Desktop\gul.jpg"
 
 ---
 
-### 2. Resmi Yarışma Testi ve TorchScript Üretimi (`evaluate.py`)
+### 3. Resmi Yarışma Testi ve TorchScript Üretimi (`evaluate.py`)
 
 Modelin hızını (`threads=1`), boyutunu (`MB`), test doğruluğunu (`flower_data/test`) ve ağırlıklı final skorunu ölçmek için:
 
@@ -91,7 +117,7 @@ python evaluate.py
 
 ---
 
-### 3. Veri Seti Hazırlığı ve Eğitim (`train.py`)
+### 4. Veri Seti Hazırlığı ve Eğitim (`train.py`)
 
 Oxford 102 veri seti klasörde yoksa otomatik indirmek için:
 

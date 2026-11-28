@@ -1,0 +1,9 @@
+# Çıkarım (inference.py + model_submission.pt) için zorunlu paketler (timm gerekmez):
+torch>=2.0.0
+torchvision>=0.15.0
+pillow>=10.0.0
+
+# Sadece yeniden eğitim (train.py) ve TorchScript derleme (evaluate.py) için:
+timm>=1.0.0
+tqdm>=4.65.0
+

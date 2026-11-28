@@ -19,17 +19,39 @@ except ImportError:
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_file(path):
+    if path and os.path.isfile(path):
+        return path
+    base = os.path.basename(path)
+    for cand in (
+        os.path.join(_SCRIPT_DIR, path),
+        os.path.join(_SCRIPT_DIR, base),
+        os.path.join(_SCRIPT_DIR, "runs", "effv2b0", base),
+        os.path.join("runs", "effv2b0", base),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return path
+
 
 def load_model(
-    model_path="runs/effv2b0/model_submission.pt",
-    class_map_path="runs/effv2b0/class_map.json",
+    model_path="model.pt",
+    class_map_path="",
     device="cpu",
 ):
+    model_path = _resolve_file(model_path)
     model = torch.jit.load(model_path, map_location=device)
     model.eval()
     model = torch.jit.optimize_for_inference(model)
-    with open(class_map_path, "r", encoding="utf-8") as f:
-        idx_to_class = json.load(f)
+    # Yeni model.pt formatında pozisyon i doğrudan sınıf (i + 1)'e karşılık gelir (class_map.json gerekmez)
+    if class_map_path and os.path.isfile(_resolve_file(class_map_path)):
+        with open(_resolve_file(class_map_path), "r", encoding="utf-8") as f:
+            idx_to_class = json.load(f)
+    else:
+        idx_to_class = {str(i): str(i + 1) for i in range(102)}
     return model, idx_to_class
 
 
@@ -86,10 +108,20 @@ def _crop_rel(img, cx, cy, size=224):
     return img.crop((left, top, left + size, top + size))
 
 
-def predict_image(image_path, model, idx_to_class, device="cpu", topk=3):
-    norm = transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+def predict_image(image_path, model, idx_to_class, device="cpu", topk=3, fast=False):
     to_tensor = transforms.ToTensor()
     img = open_image_any(image_path)
+
+    if fast:
+        crop = transforms.CenterCrop(224)(transforms.Resize(256)(img))
+        x = to_tensor(crop).unsqueeze(0).to(device)
+        with torch.inference_mode():
+            probs = model(x)[0]
+            confs, pred_idxs = probs.topk(topk)
+        return [
+            (idx_to_class[str(int(idx.item()))], float(conf.item()) * 100.0)
+            for conf, idx in zip(confs, pred_idxs)
+        ]
 
     candidate_crops = []
     # 1) Standart merkez kırpmalar (tekil çiçek ve telefon çekimleri için)
@@ -105,17 +137,12 @@ def predict_image(image_path, model, idx_to_class, device="cpu", topk=3):
     views = []
     for c in candidate_crops:
         c_flip = c.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        views.append(norm(to_tensor(c)))
-        views.append(norm(to_tensor(c_flip)))
+        views.append(to_tensor(c))
+        views.append(to_tensor(c_flip))
 
     x = torch.stack(views).to(device)
     with torch.inference_mode():
-        raw_logits = model(x)
-        # Sadece rengi benzeyen çiçek dışı nesnelerin zayıf aktivasyonla yüksek yüzde almasını
-        # önleyen 103. sanal "Çiçek Dışı (OOD)" enerji kapısı
-        ood_gate = torch.full((raw_logits.size(0), 1), 3.5, device=raw_logits.device)
-        gated = torch.cat([raw_logits, ood_gate], dim=1) / 0.80
-        probs = torch.softmax(gated, dim=1)[:, :raw_logits.size(1)]
+        probs = model(x)
         # Her bölgenin düz ve yatay aynalanmış tahmin ortalaması
         region_probs = 0.5 * (probs[0::2] + probs[1::2])
         core_probs = region_probs[:5]
@@ -130,13 +157,21 @@ def predict_image(image_path, model, idx_to_class, device="cpu", topk=3):
     return results
 
 
+def predict(image_path, model=None, idx_to_class=None, device="cpu", fast=True):
+    """Python içerisinden doğrudan tek satırda hızlı (<35 ms) tahmin almak için yardımcı fonksiyon."""
+    if model is None or idx_to_class is None:
+        model, idx_to_class = load_model(device=device)
+    return predict_image(image_path, model, idx_to_class, device=device, topk=1, fast=fast)[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Hocaya Teslim Edilecek Saf PyTorch Tahmin Scripti")
     parser.add_argument("pos_image", nargs="*", help="Tahmin edilecek görselin yolu (opsiyonel)")
     parser.add_argument("--image", "-i", type=str, default="", help="Görselin yolu veya URL'si")
-    parser.add_argument("--model", type=str, default="runs/effv2b0/model_submission.pt", help="Model dosyası")
-    parser.add_argument("--class-map", type=str, default="runs/effv2b0/class_map.json", help="Sınıf haritası")
+    parser.add_argument("--model", type=str, default="model.pt", help="Model dosyası")
+    parser.add_argument("--class-map", type=str, default="", help="Sınıf haritası (opsiyonel)")
     parser.add_argument("--cat-names", type=str, default="cat_to_name.json", help="Çiçek isimleri JSON")
+    parser.add_argument("--fast", action="store_true", help="Tek geçişli hızlı mod (<35 ms CPU)")
     parser.add_argument("--threshold", type=float, default=25.0, help="Düşük güven uyarı eşiği (%)")
     parser.add_argument("--mid-threshold", type=float, default=50.0, help="Orta güven bilgi eşiği (%)")
     args = parser.parse_args()
@@ -146,12 +181,13 @@ def main():
         parser.error("Lütfen bir görsel yolu belirtin: python inference.py --image <gorsel.jpg>")
 
     cat_to_name = {}
-    if os.path.exists(args.cat_names):
-        with open(args.cat_names, "r", encoding="utf-8") as f:
+    cat_names_path = _resolve_file(args.cat_names)
+    if os.path.exists(cat_names_path):
+        with open(cat_names_path, "r", encoding="utf-8") as f:
             cat_to_name = json.load(f)
 
     model, idx_to_class = load_model(args.model, args.class_map)
-    results = predict_image(img_input, model, idx_to_class, topk=3)
+    results = predict_image(img_input, model, idx_to_class, topk=3, fast=args.fast)
 
     best_class_id, best_conf = results[0]
     best_name = cat_to_name.get(best_class_id, "")
